@@ -2,8 +2,10 @@ import type {
   AdapterHealth,
   AutostartStatus,
   FloatingStatus,
+  IntegrationSettings,
   LlmSettingsResponse,
   ProjectRecord,
+  QuotaFloatStatus,
   SubdirCandidate,
   UiSettings,
   UiTheme,
@@ -107,5 +109,20 @@ export const api = {
     request<UiSettings>('/api/settings/ui', {
       method: 'PUT',
       body: JSON.stringify({ theme }),
+    }),
+  getQuotaFloatStatus: () => request<QuotaFloatStatus>('/api/integrations/quotafloat'),
+  saveQuotaFloatConfig: (payload: Partial<IntegrationSettings>) =>
+    request<IntegrationSettings>('/api/integrations/quotafloat/config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  launchQuotaFloat: () =>
+    request<{ ok: boolean; running: boolean; message: string }>(
+      '/api/integrations/quotafloat/launch',
+      { method: 'POST' }
+    ),
+  stopQuotaFloat: () =>
+    request<{ ok: boolean; running: boolean }>('/api/integrations/quotafloat/stop', {
+      method: 'POST',
     }),
 };

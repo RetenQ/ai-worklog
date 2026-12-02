@@ -13,8 +13,15 @@ import { api } from './api/client';
 import { AddProjectModal } from './components/AddProjectModal';
 import { ProjectCard } from './components/ProjectCard';
 import { ProjectTimelineDrawer } from './components/ProjectTimelineDrawer';
+import { QuotaFloatBanner } from './components/QuotaFloatBanner';
 import { SettingsModal } from './components/SettingsModal';
-import type { AdapterHealth, ProjectRecord, SourceTool, UiTheme } from './types';
+import type {
+  AdapterHealth,
+  ProjectRecord,
+  QuotaFloatStatus,
+  SourceTool,
+  UiTheme,
+} from './types';
 import { isToday, SOURCE_META } from './utils/format';
 
 function sortProjects(items: ProjectRecord[]): ProjectRecord[] {
@@ -62,6 +69,8 @@ export function App() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [floatingRunning, setFloatingRunning] = useState(false);
+  const [quotaFloat, setQuotaFloat] = useState<QuotaFloatStatus | null>(null);
+  const [quotaBusy, setQuotaBusy] = useState(false);
   const [activeDrawerProject, setActiveDrawerProject] = useState<ProjectRecord | null>(null);
 
   useEffect(() => {
@@ -77,18 +86,52 @@ export function App() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [projRes, adpRes, floatRes, uiRes] = await Promise.all([
+      const [projRes, adpRes, floatRes, uiRes, qfRes] = await Promise.all([
         api.listProjects(),
         api.getAdaptersStatus(),
         api.getFloatingStatus().catch(() => ({ running: false, pid: null })),
         api.getUiSettings().catch(() => ({ theme: 'dark' as UiTheme })),
+        api.getQuotaFloatStatus().catch(() => null),
       ]);
       setProjects(sortProjects(projRes.projects));
       setAdapters(adpRes.adapters);
       setFloatingRunning(floatRes.running);
       setTheme(uiRes.theme);
+      setQuotaFloat(qfRes);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const refreshQuotaFloat = async () => {
+    setQuotaBusy(true);
+    try {
+      const res = await api.getQuotaFloatStatus();
+      setQuotaFloat(res);
+    } finally {
+      setQuotaBusy(false);
+    }
+  };
+
+  const handleLaunchQuotaFloat = async () => {
+    setQuotaBusy(true);
+    try {
+      await api.launchQuotaFloat();
+      const res = await api.getQuotaFloatStatus();
+      setQuotaFloat(res);
+    } finally {
+      setQuotaBusy(false);
+    }
+  };
+
+  const handleStopQuotaFloat = async () => {
+    setQuotaBusy(true);
+    try {
+      await api.stopQuotaFloat();
+      const res = await api.getQuotaFloatStatus();
+      setQuotaFloat(res);
+    } finally {
+      setQuotaBusy(false);
     }
   };
 
@@ -324,6 +367,14 @@ export function App() {
             </div>
           </div>
         </div>
+
+        <QuotaFloatBanner
+          status={quotaFloat}
+          busy={quotaBusy}
+          onRefresh={() => void refreshQuotaFloat()}
+          onLaunch={() => void handleLaunchQuotaFloat()}
+          onStop={() => void handleStopQuotaFloat()}
+        />
 
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[240px] max-w-md">

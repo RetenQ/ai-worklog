@@ -85,6 +85,18 @@ DARK_STYLESHEET = """
         font-family: "Microsoft YaHei UI", "Segoe UI";
         font-size: 11px;
     }
+    #QuotaStrip {
+        color: #7dd3fc;
+        background-color: rgba(14, 165, 233, 24);
+        border: 1px solid rgba(56, 189, 248, 50);
+        border-radius: 7px;
+        padding: 3px 8px;
+        font-family: "Microsoft YaHei UI", "Segoe UI";
+        font-size: 10px;
+    }
+    #QuotaStrip:hover {
+        background-color: rgba(14, 165, 233, 45);
+    }
 """
 
 LIGHT_STYLESHEET = """
@@ -149,6 +161,18 @@ LIGHT_STYLESHEET = """
         color: #334155;
         font-family: "Microsoft YaHei UI", "Segoe UI";
         font-size: 11px;
+    }
+    #QuotaStrip {
+        color: #0369a1;
+        background-color: rgba(224, 242, 254, 210);
+        border: 1px solid rgba(125, 211, 252, 180);
+        border-radius: 7px;
+        padding: 3px 8px;
+        font-family: "Microsoft YaHei UI", "Segoe UI";
+        font-size: 10px;
+    }
+    #QuotaStrip:hover {
+        background-color: rgba(186, 230, 253, 230);
     }
 """
 
@@ -218,7 +242,7 @@ def create_tray_icon() -> QtGui.QIcon:
 
 
 class FetchWorker(QtCore.QThread):
-    loaded = QtCore.pyqtSignal(list, dict, dict, str)
+    loaded = QtCore.pyqtSignal(list, dict, dict, dict, str)
 
     def __init__(self, base_url: str, refresh_all: bool = False):
         super().__init__()
@@ -242,9 +266,13 @@ class FetchWorker(QtCore.QThread):
             proj_res = http_json(f"{self.base_url}/api/projects")
             autostart_res = http_json(f"{self.base_url}/api/settings/autostart")
             ui_res = http_json(f"{self.base_url}/api/settings/ui")
-            self.loaded.emit(proj_res.get("projects", []), autostart_res, ui_res, "")
+            try:
+                qf_res = http_json(f"{self.base_url}/api/integrations/quotafloat")
+            except Exception:
+                qf_res = {}
+            self.loaded.emit(proj_res.get("projects", []), autostart_res, ui_res, qf_res, "")
         except Exception as exc:
-            self.loaded.emit([], {}, {}, str(exc))
+            self.loaded.emit([], {}, {}, {}, str(exc))
 
 
 class ProjectRowWidget(QtWidgets.QFrame):
@@ -330,6 +358,9 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         self._theme = "dark"
         self._autostart_enabled = False
         self._project_count = 0
+        self._quota_installed = False
+        self._quota_running = False
+        self._quota_text = ""
         self._worker: FetchWorker | None = None
 
         self._write_pid()
@@ -424,6 +455,14 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
 
         main_layout.addWidget(self.header)
 
+        self.quota_btn = QtWidgets.QPushButton("")
+        self.quota_btn.setObjectName("QuotaStrip")
+        self.quota_btn.setCursor(QtCore.Qt.PointingHandCursor)
+        self.quota_btn.setToolTip("点击启动/唤起 QuotaFloat 额度浮窗")
+        self.quota_btn.setVisible(False)
+        self.quota_btn.clicked.connect(self._launch_quotafloat)
+        main_layout.addWidget(self.quota_btn)
+
         self.scroll = QtWidgets.QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
@@ -488,6 +527,14 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         act_autostart.setChecked(self._autostart_enabled)
         act_autostart.triggered.connect(lambda checked: self._update_autostart(checked))
 
+        if self._quota_installed:
+            menu.addSeparator()
+            act_qf_open = menu.addAction("唤起 / 启动 QuotaFloat")
+            act_qf_open.triggered.connect(self._launch_quotafloat)
+            if self._quota_running:
+                act_qf_stop = menu.addAction("关闭 QuotaFloat")
+                act_qf_stop.triggered.connect(self._stop_quotafloat)
+
         menu.addSeparator()
         act_hide = menu.addAction("最小化到托盘")
         act_hide.triggered.connect(self.hide)
@@ -516,6 +563,10 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
 
         self.tray_theme = menu.addAction("切换到白天浅色")
         self.tray_theme.triggered.connect(self._toggle_theme)
+
+        self.tray_qf_open = menu.addAction("唤起 QuotaFloat")
+        self.tray_qf_open.triggered.connect(self._launch_quotafloat)
+        self.tray_qf_open.setVisible(False)
 
         menu.addSeparator()
         self.tray_autostart = menu.addAction("开机自动启动")
@@ -566,6 +617,7 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
 
     def _apply_collapse_state(self):
         self.scroll.setVisible(not self._collapsed)
+        self.quota_btn.setVisible((not self._collapsed) and bool(self._quota_text))
         if self._collapsed:
             self.collapse_btn.setText("▢")
             self.title_label.setText(f"AI Worklog ({self._project_count})")
@@ -573,15 +625,25 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         else:
             self.collapse_btn.setText("—")
             self.title_label.setText("AI Worklog")
-            target_h = min(360, max(130, 62 + max(1, self._project_count) * 66))
+            extra_quota_h = 28 if self._quota_text else 0
+            target_h = min(390, max(130, 62 + extra_quota_h + max(1, self._project_count) * 66))
             self.setMinimumSize(290, 120)
-            self.setMaximumSize(320, 400)
+            self.setMaximumSize(320, 420)
             self.resize(300, target_h)
 
     def _load_state(self):
         screen = QtWidgets.QApplication.primaryScreen().availableGeometry()
         x = screen.right() - 320
         y = screen.bottom() - 310
+        # Avoid overlapping QuotaFloat on initial startup if QuotaFloat settings exist
+        qf_settings = Path(os.environ.get("LOCALAPPDATA", "")) / "QuotaFloat" / "settings.json"
+        if not self.state_file.exists() and qf_settings.exists():
+            try:
+                qf = json.loads(qf_settings.read_text(encoding="utf-8"))
+                if isinstance(qf.get("Top"), (int, float)):
+                    y = max(screen.top(), int(qf["Top"]) - 320)
+            except Exception:
+                pass
         if self.state_file.exists():
             try:
                 state = json.loads(self.state_file.read_text(encoding="utf-8"))
@@ -622,7 +684,9 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         self._worker.loaded.connect(self._on_data_loaded)
         self._worker.start()
 
-    def _on_data_loaded(self, projects: list, autostart: dict, ui_settings: dict, error_msg: str):
+    def _on_data_loaded(
+        self, projects: list, autostart: dict, ui_settings: dict, qf_status: dict, error_msg: str
+    ):
         if error_msg:
             self.status_dot.setStyleSheet("color: #f59e0b; font-size: 9px;")
             return
@@ -631,6 +695,12 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         self._project_count = len(projects)
         self._autostart_enabled = bool(autostart.get("enabled", False))
         self.tray_autostart.setChecked(self._autostart_enabled)
+
+        self._quota_installed = bool(qf_status.get("installed", False))
+        self._quota_running = bool(qf_status.get("running", False))
+        self.tray_qf_open.setVisible(self._quota_installed)
+        self._quota_text = self._format_quota_strip(qf_status)
+        self.quota_btn.setText(self._quota_text)
 
         remote_theme = ui_settings.get("theme")
         if remote_theme in ("dark", "light") and remote_theme != self._theme:
@@ -655,6 +725,40 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
                 self.list_layout.insertWidget(self.list_layout.count() - 1, row)
 
         self._apply_collapse_state()
+
+    def _format_quota_strip(self, qf: dict) -> str:
+        parts: list[str] = []
+        codex = qf.get("codex")
+        if isinstance(codex, dict):
+            fh = codex.get("fiveHourRemaining")
+            wk = codex.get("weekRemaining")
+            if fh is not None or wk is not None:
+                parts.append(f"Codex {fh if fh is not None else '--'}%/{wk if wk is not None else '--'}%")
+        ag = qf.get("antigravity")
+        if isinstance(ag, dict) and isinstance(ag.get("groups"), list) and ag["groups"]:
+            g = ag["groups"][0]
+            fh = g.get("fiveHourRemaining")
+            wk = g.get("weekRemaining")
+            if fh is not None or wk is not None:
+                parts.append(f"AG {fh if fh is not None else '--'}%/{wk if wk is not None else '--'}%")
+        if not parts:
+            return ""
+        dot = "●" if qf.get("running") else "○"
+        return f"{dot} 额度 · " + "  |  ".join(parts)
+
+    def _launch_quotafloat(self):
+        try:
+            http_json(f"{self.base_url}/api/integrations/quotafloat/launch", method="POST", payload={})
+            self.fetch_projects(False)
+        except Exception:
+            pass
+
+    def _stop_quotafloat(self):
+        try:
+            http_json(f"{self.base_url}/api/integrations/quotafloat/stop", method="POST", payload={})
+            self.fetch_projects(False)
+        except Exception:
+            pass
 
     def _on_project_pin_toggled(self, project_id: str, pinned: bool):
         try:

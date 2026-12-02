@@ -52,6 +52,11 @@ export interface UiSettings {
   theme: UiTheme;
 }
 
+export interface IntegrationSettings {
+  quotaFloatLinkedStart: boolean;
+  quotaFloatExePath: string;
+}
+
 interface RawProjectRow {
   id: string;
   name: string;
@@ -482,5 +487,39 @@ export class WorklogRepository {
       )
       .run(JSON.stringify(normalized));
     return this.getUiSettings();
+  }
+
+  getIntegrationSettings(): IntegrationSettings {
+    const row = this.db
+      .prepare("SELECT value FROM settings WHERE key = 'integration_config'")
+      .get() as { value: string } | undefined;
+    const defaults: IntegrationSettings = {
+      quotaFloatLinkedStart: false,
+      quotaFloatExePath: '',
+    };
+    return row
+      ? { ...defaults, ...safeParseJson<Partial<IntegrationSettings>>(row.value, {}) }
+      : defaults;
+  }
+
+  saveIntegrationSettings(patch: Partial<IntegrationSettings>): IntegrationSettings {
+    const current = this.getIntegrationSettings();
+    const next: IntegrationSettings = {
+      quotaFloatLinkedStart:
+        typeof patch.quotaFloatLinkedStart === 'boolean'
+          ? patch.quotaFloatLinkedStart
+          : current.quotaFloatLinkedStart,
+      quotaFloatExePath:
+        typeof patch.quotaFloatExePath === 'string'
+          ? patch.quotaFloatExePath.trim()
+          : current.quotaFloatExePath,
+    };
+    this.db
+      .prepare(
+        `INSERT INTO settings (key, value) VALUES ('integration_config', ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      .run(JSON.stringify(next));
+    return this.getIntegrationSettings();
   }
 }

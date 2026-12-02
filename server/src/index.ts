@@ -12,6 +12,7 @@ import { ClaudeAdapter } from './adapters/claudeAdapter.js';
 import { ProjectWatcherManager } from './watchers/projectWatcher.js';
 import { WorklogSynthesizer } from './engine/synthesizer.js';
 import { createApiRouter } from './api/routes.js';
+import { isQuotaFloatRunning, launchQuotaFloat } from './integrations/quotaFloat.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Works both when executed from server/src (tsx) and server/dist (node)
@@ -74,6 +75,17 @@ async function main() {
     console.log(`[ai-worklog] running at http://127.0.0.1:${PORT}`);
     console.log(`[ai-worklog] database: ${DB_PATH}`);
   });
+
+  // Optional linked startup for QuotaFloat when enabled by user
+  const integration = repo.getIntegrationSettings();
+  if (integration.quotaFloatLinkedStart) {
+    void isQuotaFloatRunning().then((running) => {
+      if (!running) {
+        return launchQuotaFloat(integration.quotaFloatExePath);
+      }
+      return null;
+    }).catch(() => {});
+  }
 
   const shutdown = async () => {
     clearInterval(pollTimer);

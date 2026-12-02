@@ -89,3 +89,39 @@ export type UiTheme = 'dark' | 'light';
 export interface UiSettings {
   theme: UiTheme;
 }
+
+export interface IntegrationSettings {
+  quotaFloatLinkedStart: boolean;
+  quotaFloatExePath: string;
+}
+
+export interface QuotaFloatStatus {
+  installed: boolean;
+  running: boolean;
+  exePath: string | null;
+  dataDir: string;
+  activeProvider: string | null;
+  autoRefresh: boolean | null;
+  codex: {
+    plan: string | null;
+    fiveHourRemaining: number | null;
+    fiveHourResetAt: string | null;
+    weekRemaining: number | null;
+    weekResetAt: string | null;
+    resetCredits: number | null;
+    capturedAt: string | null;
+  } | null;
+  antigravity: {
+    plan: string | null;
+    capturedAt: string | null;
+    groups: Array<{
+      key: string;
+      label: string;
+      fiveHourRemaining: number | null;
+      weekRemaining: number | null;
+      fiveHourResetAt: string | null;
+    }>;
+  } | null;
+  recentDailyTokens: Array<{ day: string; tokens: number }>;
+  config: IntegrationSettings;
+}

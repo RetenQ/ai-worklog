@@ -15,6 +15,11 @@ import {
   getFloatingStatus,
   launchFloatingWidget,
 } from '../system/floating.js';
+import {
+  getQuotaFloatStatus,
+  launchQuotaFloat,
+  stopQuotaFloat,
+} from '../integrations/quotaFloat.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -422,6 +427,35 @@ export function createApiRouter(deps: ApiDeps): Router {
       return;
     }
     const result = await launchFloatingWidget(rootDir, port);
+    res.json(result);
+  });
+
+  router.get('/integrations/quotafloat', async (_req, res) => {
+    const config = repo.getIntegrationSettings();
+    const status = await getQuotaFloatStatus({ exePathOverride: config.quotaFloatExePath });
+    res.json({ ...status, config });
+  });
+
+  router.put('/integrations/quotafloat/config', (req, res) => {
+    const saved = repo.saveIntegrationSettings({
+      quotaFloatLinkedStart:
+        typeof req.body?.quotaFloatLinkedStart === 'boolean'
+          ? req.body.quotaFloatLinkedStart
+          : undefined,
+      quotaFloatExePath:
+        typeof req.body?.quotaFloatExePath === 'string' ? req.body.quotaFloatExePath : undefined,
+    });
+    res.json(saved);
+  });
+
+  router.post('/integrations/quotafloat/launch', async (_req, res) => {
+    const config = repo.getIntegrationSettings();
+    const result = await launchQuotaFloat(config.quotaFloatExePath);
+    res.status(result.ok ? 200 : 404).json(result);
+  });
+
+  router.post('/integrations/quotafloat/stop', async (_req, res) => {
+    const result = await stopQuotaFloat();
     res.json(result);
   });
 

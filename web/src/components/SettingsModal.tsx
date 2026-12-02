@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Cpu,
+  Gauge,
   Loader2,
   Moon,
   PictureInPicture2,
@@ -12,7 +13,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { AdapterHealth, AutostartStatus, UiTheme } from '../types';
+import type { AdapterHealth, AutostartStatus, QuotaFloatStatus, UiTheme } from '../types';
 
 interface SettingsModalProps {
   open: boolean;
@@ -50,11 +51,16 @@ export function SettingsModal({
   });
   const [floatingRunning, setFloatingRunning] = useState(false);
   const [autostartMsg, setAutostartMsg] = useState('');
+  const [quotaFloat, setQuotaFloat] = useState<QuotaFloatStatus | null>(null);
+  const [quotaLinkedStart, setQuotaLinkedStart] = useState(false);
+  const [quotaExePath, setQuotaExePath] = useState('');
+  const [quotaMsg, setQuotaMsg] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setSavedMsg('');
     setAutostartMsg('');
+    setQuotaMsg('');
     setTestResult(null);
     void api.getAdaptersStatus().then((r) => setAdapters(r.adapters));
     void api.getLlmSettings().then((s) => {
@@ -65,6 +71,14 @@ export function SettingsModal({
     });
     void api.getAutostartSettings().then(setAutostart);
     void api.getFloatingStatus().then((f) => setFloatingRunning(f.running));
+    void api
+      .getQuotaFloatStatus()
+      .then((qf) => {
+        setQuotaFloat(qf);
+        setQuotaLinkedStart(qf.config.quotaFloatLinkedStart);
+        setQuotaExePath(qf.config.quotaFloatExePath);
+      })
+      .catch(() => {});
   }, [open]);
 
   if (!open) return null;
@@ -114,6 +128,18 @@ export function SettingsModal({
     const res = await api.controlFloatingWindow(nextAction);
     setFloatingRunning(res.running);
     onFloatingChanged?.(res.running);
+  };
+
+  const handleSaveQuotaFloatLink = async (linked: boolean, exePath: string) => {
+    const saved = await api.saveQuotaFloatConfig({
+      quotaFloatLinkedStart: linked,
+      quotaFloatExePath: exePath,
+    });
+    setQuotaLinkedStart(saved.quotaFloatLinkedStart);
+    setQuotaExePath(saved.quotaFloatExePath);
+    const refreshed = await api.getQuotaFloatStatus().catch(() => null);
+    if (refreshed) setQuotaFloat(refreshed);
+    setQuotaMsg(saved.quotaFloatLinkedStart ? '已开启与 QuotaFloat 联动启动' : '已设为独立运行模式');
   };
 
   return (
@@ -240,6 +266,73 @@ export function SettingsModal({
               <div className="text-[11px] text-emerald-600 dark:text-emerald-400">
                 {autostartMsg}
               </div>
+            )}
+          </div>
+        </div>
+
+        {/* QuotaFloat Linkage */}
+        <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50/80 p-4 dark:border-slate-800 dark:bg-slate-900/50">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
+              <Gauge className="h-4 w-4 text-sky-500 dark:text-sky-400" />
+              QuotaFloat 联动管理（独立 / 联动皆可）
+            </div>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-[11px] ${
+                quotaFloat?.installed
+                  ? quotaFloat.running
+                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : 'bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
+                  : 'bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              {quotaFloat?.installed
+                ? quotaFloat.running
+                  ? '已安装 · 运行中'
+                  : '已安装 · 未运行'
+                : '未检测到（独立运行模式）'}
+            </span>
+          </div>
+
+          <div className="mt-3 space-y-2.5 text-xs text-slate-700 dark:text-slate-300">
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 dark:border-slate-800/80 dark:bg-slate-950/60">
+              <div>
+                <div className="font-medium text-slate-800 dark:text-slate-200">
+                  启动 AI Worklog 时联动启动 QuotaFloat
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  关闭时两者完全独立启动；开启后随 AI Worklog 启动自动拉起 QuotaFloat
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={quotaLinkedStart}
+                onChange={(e) => void handleSaveQuotaFloatLink(e.target.checked, quotaExePath)}
+                className="h-4 w-4 rounded border-slate-300 accent-sky-600 dark:border-slate-700 dark:bg-slate-900"
+              />
+            </label>
+
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={quotaExePath}
+                onChange={(e) => setQuotaExePath(e.target.value)}
+                placeholder={
+                  quotaFloat?.exePath || '可选：自定义 QuotaFloat.exe 路径（留空则自动探测）'
+                }
+                className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-[11px] text-slate-900 outline-none focus:border-sky-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={() => void handleSaveQuotaFloatLink(quotaLinkedStart, quotaExePath)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+              >
+                保存路径
+              </button>
+            </div>
+
+            {quotaMsg && (
+              <div className="text-[11px] text-emerald-600 dark:text-emerald-400">{quotaMsg}</div>
             )}
           </div>
         </div>

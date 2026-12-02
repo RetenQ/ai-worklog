@@ -11,6 +11,7 @@
 - **可选大模型润色**：支持接入 DeepSeek 或任意 OpenAI 兼容接口（API Key 仅保存于本地 `data/worklog.db`，不写入源码）。
 - **Web 看板**：支持批量扫目录导入、手动置顶、黑夜/白天配色切换、时间线回溯、手动补充/编辑记录及导出 `.ai-worklog/latest.json`。
 - **Windows 桌面悬浮窗与开机自启**：基于 PyQt5 的置顶半透明极简悬浮窗与系统托盘图标，支持一键配置 Windows 用户级开机自启。
+- **QuotaFloat 可选联动**：如本机安装了 [QuotaFloat](https://github.com/RetenQ/QuotaFloat-source)，自动以只读方式展示 Codex / Antigravity 剩余额度并支持一键唤起、关闭或随 AI Worklog 联动启动；未安装或关闭联动时两者均可完全独立运行。
 
 ## 环境要求
 

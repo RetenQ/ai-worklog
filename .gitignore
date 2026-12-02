@@ -1,0 +1,15 @@
+node_modules/
+__pycache__/
+*.pyc
+dist/
+server/dist/
+web/dist/
+data/
+logs/
+*.log
+*.pid
+*.db
+*.db-wal
+*.db-shm
+.env
+.ai-worklog/

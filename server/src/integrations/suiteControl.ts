@@ -22,6 +22,17 @@ const AI_WORKLOG_PIPE = '\\\\.\\pipe\\ai-worklog-floating-ipc';
 export type SuiteTarget = 'all' | 'worklog' | 'quotafloat';
 export type SuiteAction = 'on' | 'off' | 'minimize' | 'restore';
 
+async function runPowerShellEncoded(script: string, timeout = 4000): Promise<string> {
+  const full = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${script}`;
+  const encoded = Buffer.from(full, 'utf16le').toString('base64');
+  const { stdout } = await execFileAsync(
+    'powershell',
+    ['-NoProfile', '-EncodedCommand', encoded],
+    { windowsHide: true, timeout }
+  );
+  return stdout;
+}
+
 export interface SuiteStatus {
   worklogFloating: {
     running: boolean;
@@ -62,11 +73,7 @@ foreach ($title in @(${escaped})) {
 }
 `;
   try {
-    const { stdout } = await execFileAsync(
-      'powershell',
-      ['-NoProfile', '-Command', ps],
-      { windowsHide: true, timeout: 4000 }
-    );
+    const stdout = await runPowerShellEncoded(ps, 4000);
     for (const line of stdout.split(/\r?\n/)) {
       const idx = line.indexOf('=');
       if (idx > 0) {
@@ -132,11 +139,7 @@ if ($h -ne [IntPtr]::Zero) {
 }
 `;
   try {
-    const { stdout } = await execFileAsync(
-      'powershell',
-      ['-NoProfile', '-Command', ps],
-      { windowsHide: true, timeout: 4000 }
-    );
+    const stdout = await runPowerShellEncoded(ps, 4000);
     return stdout.trim() === 'OK';
   } catch {
     return false;
@@ -159,11 +162,7 @@ try {
 }
 `;
   try {
-    const { stdout } = await execFileAsync(
-      'powershell',
-      ['-NoProfile', '-Command', ps],
-      { windowsHide: true, timeout: 3000 }
-    );
+    const stdout = await runPowerShellEncoded(ps, 3000);
     if (stdout.trim() === 'SIGNALED') return true;
   } catch {
     // fall through to launch

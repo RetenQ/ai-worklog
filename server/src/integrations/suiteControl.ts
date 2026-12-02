@@ -15,23 +15,10 @@ import {
 
 const execFileAsync = promisify(execFile);
 
-const AI_WORKLOG_WINDOW_TITLE = 'AI Worklog 悬浮窗';
-const QUOTAFLOAT_WINDOW_TITLE = '额度浮窗';
 const AI_WORKLOG_PIPE = '\\\\.\\pipe\\ai-worklog-floating-ipc';
 
 export type SuiteTarget = 'all' | 'worklog' | 'quotafloat';
 export type SuiteAction = 'on' | 'off' | 'minimize' | 'restore';
-
-async function runPowerShellEncoded(script: string, timeout = 4000): Promise<string> {
-  const full = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${script}`;
-  const encoded = Buffer.from(full, 'utf16le').toString('base64');
-  const { stdout } = await execFileAsync(
-    'powershell',
-    ['-NoProfile', '-EncodedCommand', encoded],
-    { windowsHide: true, timeout }
-  );
-  return stdout;
-}
 
 export interface SuiteStatus {
   worklogFloating: {
@@ -46,77 +33,115 @@ export interface SuiteStatus {
   };
 }
 
-/**
- * Query Win32 top-level window visibility by exact window title.
- */
-async function queryWindowsVisibility(titles: string[]): Promise<Record<string, boolean>> {
-  const result: Record<string, boolean> = {};
-  for (const t of titles) result[t] = false;
-  if (process.platform !== 'win32' || titles.length === 0) return result;
-
-  const escaped = titles.map((t) => `"${t.replace(/"/g, '')}"`).join(', ');
-  const ps = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class SuiteWinApi {
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-  public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
-  [DllImport("user32.dll")]
-  public static extern bool IsWindowVisible(IntPtr hWnd);
-}
-"@
-foreach ($title in @(${escaped})) {
-  $h = [SuiteWinApi]::FindWindow($null, $title)
-  $vis = ($h -ne [IntPtr]::Zero) -and [SuiteWinApi]::IsWindowVisible($h)
-  Write-Output "$title=$vis"
-}
-`;
-  try {
-    const stdout = await runPowerShellEncoded(ps, 4000);
-    for (const line of stdout.split(/\r?\n/)) {
-      const idx = line.indexOf('=');
-      if (idx > 0) {
-        const key = line.slice(0, idx).trim();
-        const val = line.slice(idx + 1).trim().toLowerCase() === 'true';
-        result[key] = val;
-      }
-    }
-  } catch {
-    // ignore query failures
-  }
-  return result;
+async function runPowerShellEncoded(script: string, timeout = 4000): Promise<string> {
+  const full = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${script}`;
+  const encoded = Buffer.from(full, 'utf16le').toString('base64');
+  const { stdout } = await execFileAsync(
+    'powershell',
+    ['-NoProfile', '-EncodedCommand', encoded],
+    { windowsHide: true, timeout }
+  );
+  return stdout;
 }
 
 /**
- * Send an IPC command ('SHOW' | 'HIDE') to the running AI Worklog PyQt5 floating widget.
+ * Send an IPC command ('SHOW' | 'HIDE' | 'STATUS') to the running AI Worklog PyQt5 floating widget.
+ * Returns the reply text (e.g. 'VISIBLE' / 'HIDDEN') or null if unreachable.
  */
-export async function sendWorklogFloatingIpc(command: 'SHOW' | 'HIDE'): Promise<boolean> {
-  if (process.platform !== 'win32') return false;
-  return new Promise<boolean>((resolve) => {
+export async function sendWorklogFloatingIpc(
+  command: 'SHOW' | 'HIDE' | 'STATUS'
+): Promise<string | null> {
+  if (process.platform !== 'win32') return null;
+  return new Promise<string | null>((resolve) => {
     const client = net.createConnection(AI_WORKLOG_PIPE);
+    let reply = '';
     const timer = setTimeout(() => {
       client.destroy();
-      resolve(false);
-    }, 600);
+      resolve(null);
+    }, 800);
 
     client.on('connect', () => {
-      client.write(`${command}\n`, () => {
+      client.write(`${command}\n`);
+      if (command !== 'STATUS') {
         clearTimeout(timer);
         client.end();
-        resolve(true);
-      });
+        resolve('OK');
+      }
+    });
+
+    client.on('data', (chunk) => {
+      reply += chunk.toString('utf-8');
+      if (reply.includes('\n')) {
+        clearTimeout(timer);
+        client.end();
+        resolve(reply.trim());
+      }
+    });
+
+    client.on('end', () => {
+      clearTimeout(timer);
+      resolve(reply.trim() || 'OK');
     });
 
     client.on('error', () => {
       clearTimeout(timer);
-      resolve(false);
+      resolve(null);
     });
   });
 }
 
 /**
- * Minimize QuotaFloat to its system tray by posting WM_CLOSE to its widget window
+ * Check whether QuotaFloat currently has a visible top-level window by enumerating its PIDs
+ * (avoids fragile Unicode window-title matching).
+ */
+async function isQuotaFloatWindowVisible(): Promise<boolean> {
+  if (process.platform !== 'win32') return false;
+  const ps = `
+Add-Type @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public class QfVis {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
+  public static bool HasVisibleWindow(uint targetPid) {
+    bool found = false;
+    EnumWindows((h, _) => {
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      if (pid == targetPid && IsWindowVisible(h) && GetWindowTextLength(h) > 0) {
+        found = true;
+        return false;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return found;
+  }
+}
+"@
+$procs = Get-Process -Name "QuotaFloat" -ErrorAction SilentlyContinue
+$anyVisible = $false
+foreach ($p in $procs) {
+  if ([QfVis]::HasVisibleWindow([uint32]$p.Id)) {
+    $anyVisible = $true
+    break
+  }
+}
+Write-Output $anyVisible
+`;
+  try {
+    const stdout = await runPowerShellEncoded(ps, 4000);
+    return stdout.trim().toLowerCase() === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Minimize QuotaFloat to its system tray by posting WM_CLOSE to its visible window
  * (QuotaFloat intercepts Closing when !app.Exiting and calls ToTray()).
  */
 async function minimizeQuotaFloatToTray(): Promise<boolean> {
@@ -126,17 +151,33 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public class QfMin {
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-  public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
-  [DllImport("user32.dll")]
-  public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern int GetWindowTextLength(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  public static bool MinimizePid(uint targetPid) {
+    bool sent = false;
+    EnumWindows((h, _) => {
+      uint pid;
+      GetWindowThreadProcessId(h, out pid);
+      if (pid == targetPid && IsWindowVisible(h) && GetWindowTextLength(h) > 0) {
+        PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        sent = true;
+      }
+      return true;
+    }, IntPtr.Zero);
+    return sent;
+  }
 }
 "@
-$h = [QfMin]::FindWindow($null, "${QUOTAFLOAT_WINDOW_TITLE}")
-if ($h -ne [IntPtr]::Zero) {
-  [QfMin]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-  Write-Output "OK"
+$procs = Get-Process -Name "QuotaFloat" -ErrorAction SilentlyContinue
+$ok = $false
+foreach ($p in $procs) {
+  if ([QfMin]::MinimizePid([uint32]$p.Id)) { $ok = $true }
 }
+if ($ok) { Write-Output "OK" }
 `;
   try {
     const stdout = await runPowerShellEncoded(ps, 4000);
@@ -175,22 +216,23 @@ export async function getSuiteStatus(options: {
   rootDir: string;
   quotaFloatExePath?: string;
 }): Promise<SuiteStatus> {
-  const [floatStat, qfStat, visMap] = await Promise.all([
+  const [floatStat, qfStat, ipcVis, qfVisible] = await Promise.all([
     getFloatingStatus(options.rootDir),
     getQuotaFloatStatus({ exePathOverride: options.quotaFloatExePath }),
-    queryWindowsVisibility([AI_WORKLOG_WINDOW_TITLE, QUOTAFLOAT_WINDOW_TITLE]),
+    sendWorklogFloatingIpc('STATUS'),
+    isQuotaFloatWindowVisible(),
   ]);
 
   return {
     worklogFloating: {
       running: floatStat.running,
-      visible: floatStat.running && Boolean(visMap[AI_WORKLOG_WINDOW_TITLE]),
+      visible: floatStat.running && ipcVis === 'VISIBLE',
       pid: floatStat.pid,
     },
     quotaFloat: {
       installed: qfStat.installed,
       running: qfStat.running,
-      visible: qfStat.running && Boolean(visMap[QUOTAFLOAT_WINDOW_TITLE]),
+      visible: qfStat.running && qfVisible,
     },
   };
 }
@@ -242,7 +284,7 @@ export async function controlSuite(options: {
     }
   }
 
-  // Brief wait so Win32 window visibility/process state reflects the transition
+  // Brief wait so window visibility/process state reflects the transition
   await new Promise((r) => setTimeout(r, 250));
   return getSuiteStatus({ rootDir, quotaFloatExePath });
 }

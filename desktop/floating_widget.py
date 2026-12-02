@@ -391,6 +391,11 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         if sock:
             sock.waitForReadyRead(200)
             msg = bytes(sock.readAll()).decode("utf-8", errors="ignore").strip()
+            if msg == "STATUS":
+                sock.write(b"VISIBLE\n" if self.isVisible() else b"HIDDEN\n")
+                sock.waitForBytesWritten(200)
+                sock.close()
+                return
             sock.close()
             if msg == "SHOW":
                 self.show_and_raise()

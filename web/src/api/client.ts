@@ -7,6 +7,9 @@ import type {
   ProjectRecord,
   QuotaFloatStatus,
   SubdirCandidate,
+  SuiteAction,
+  SuiteStatus,
+  SuiteTarget,
   UiSettings,
   UiTheme,
   WorklogEntry,
@@ -124,5 +127,11 @@ export const api = {
   stopQuotaFloat: () =>
     request<{ ok: boolean; running: boolean }>('/api/integrations/quotafloat/stop', {
       method: 'POST',
+    }),
+  getSuiteStatus: () => request<SuiteStatus>('/api/suite/status'),
+  controlSuite: (target: SuiteTarget, action: SuiteAction) =>
+    request<SuiteStatus>('/api/suite/control', {
+      method: 'POST',
+      body: JSON.stringify({ target, action }),
     }),
 };

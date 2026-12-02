@@ -20,6 +20,9 @@ import type {
   ProjectRecord,
   QuotaFloatStatus,
   SourceTool,
+  SuiteAction,
+  SuiteStatus,
+  SuiteTarget,
   UiTheme,
 } from './types';
 import { isToday, SOURCE_META } from './utils/format';
@@ -70,6 +73,7 @@ export function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [floatingRunning, setFloatingRunning] = useState(false);
   const [quotaFloat, setQuotaFloat] = useState<QuotaFloatStatus | null>(null);
+  const [suiteStatus, setSuiteStatus] = useState<SuiteStatus | null>(null);
   const [quotaBusy, setQuotaBusy] = useState(false);
   const [activeDrawerProject, setActiveDrawerProject] = useState<ProjectRecord | null>(null);
 
@@ -86,16 +90,19 @@ export function App() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [projRes, adpRes, floatRes, uiRes, qfRes] = await Promise.all([
+      const [projRes, adpRes, suiteRes, uiRes, qfRes] = await Promise.all([
         api.listProjects(),
         api.getAdaptersStatus(),
-        api.getFloatingStatus().catch(() => ({ running: false, pid: null })),
+        api.getSuiteStatus().catch(() => null),
         api.getUiSettings().catch(() => ({ theme: 'dark' as UiTheme })),
         api.getQuotaFloatStatus().catch(() => null),
       ]);
       setProjects(sortProjects(projRes.projects));
       setAdapters(adpRes.adapters);
-      setFloatingRunning(floatRes.running);
+      if (suiteRes) {
+        setSuiteStatus(suiteRes);
+        setFloatingRunning(suiteRes.worklogFloating.running);
+      }
       setTheme(uiRes.theme);
       setQuotaFloat(qfRes);
     } finally {
@@ -103,33 +110,29 @@ export function App() {
     }
   };
 
-  const refreshQuotaFloat = async () => {
+  const refreshSuiteAndQuota = async () => {
     setQuotaBusy(true);
     try {
-      const res = await api.getQuotaFloatStatus();
-      setQuotaFloat(res);
+      const [qf, suite] = await Promise.all([
+        api.getQuotaFloatStatus(),
+        api.getSuiteStatus(),
+      ]);
+      setQuotaFloat(qf);
+      setSuiteStatus(suite);
+      setFloatingRunning(suite.worklogFloating.running);
     } finally {
       setQuotaBusy(false);
     }
   };
 
-  const handleLaunchQuotaFloat = async () => {
+  const handleSuiteControl = async (target: SuiteTarget, action: SuiteAction) => {
     setQuotaBusy(true);
     try {
-      await api.launchQuotaFloat();
-      const res = await api.getQuotaFloatStatus();
-      setQuotaFloat(res);
-    } finally {
-      setQuotaBusy(false);
-    }
-  };
-
-  const handleStopQuotaFloat = async () => {
-    setQuotaBusy(true);
-    try {
-      await api.stopQuotaFloat();
-      const res = await api.getQuotaFloatStatus();
-      setQuotaFloat(res);
+      const suite = await api.controlSuite(target, action);
+      setSuiteStatus(suite);
+      setFloatingRunning(suite.worklogFloating.running);
+      const qf = await api.getQuotaFloatStatus().catch(() => null);
+      if (qf) setQuotaFloat(qf);
     } finally {
       setQuotaBusy(false);
     }
@@ -369,11 +372,11 @@ export function App() {
         </div>
 
         <QuotaFloatBanner
-          status={quotaFloat}
+          quotaStatus={quotaFloat}
+          suiteStatus={suiteStatus}
           busy={quotaBusy}
-          onRefresh={() => void refreshQuotaFloat()}
-          onLaunch={() => void handleLaunchQuotaFloat()}
-          onStop={() => void handleStopQuotaFloat()}
+          onRefresh={() => void refreshSuiteAndQuota()}
+          onControl={(target, action) => void handleSuiteControl(target, action)}
         />
 
         <div className="mb-6 flex flex-wrap items-center justify-between gap-3">

@@ -125,3 +125,19 @@ export interface QuotaFloatStatus {
   recentDailyTokens: Array<{ day: string; tokens: number }>;
   config: IntegrationSettings;
 }
+
+export type SuiteTarget = 'all' | 'worklog' | 'quotafloat';
+export type SuiteAction = 'on' | 'off' | 'minimize' | 'restore';
+
+export interface SuiteStatus {
+  worklogFloating: {
+    running: boolean;
+    visible: boolean;
+    pid: number | null;
+  };
+  quotaFloat: {
+    installed: boolean;
+    running: boolean;
+    visible: boolean;
+  };
+}

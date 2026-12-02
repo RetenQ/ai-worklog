@@ -20,6 +20,12 @@ import {
   launchQuotaFloat,
   stopQuotaFloat,
 } from '../integrations/quotaFloat.js';
+import {
+  controlSuite,
+  getSuiteStatus,
+  type SuiteAction,
+  type SuiteTarget,
+} from '../integrations/suiteControl.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -457,6 +463,35 @@ export function createApiRouter(deps: ApiDeps): Router {
   router.post('/integrations/quotafloat/stop', async (_req, res) => {
     const result = await stopQuotaFloat();
     res.json(result);
+  });
+
+  router.get('/suite/status', async (_req, res) => {
+    const config = repo.getIntegrationSettings();
+    const status = await getSuiteStatus({
+      rootDir,
+      quotaFloatExePath: config.quotaFloatExePath,
+    });
+    res.json(status);
+  });
+
+  router.post('/suite/control', async (req, res) => {
+    const rawTarget = req.body?.target;
+    const rawAction = req.body?.action;
+    const target: SuiteTarget =
+      rawTarget === 'worklog' || rawTarget === 'quotafloat' ? rawTarget : 'all';
+    const action: SuiteAction =
+      rawAction === 'off' || rawAction === 'minimize' || rawAction === 'restore'
+        ? rawAction
+        : 'on';
+    const config = repo.getIntegrationSettings();
+    const status = await controlSuite({
+      rootDir,
+      port,
+      target,
+      action,
+      quotaFloatExePath: config.quotaFloatExePath,
+    });
+    res.json(status);
   });
 
   return router;

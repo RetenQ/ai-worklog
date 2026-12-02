@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import sys
+import threading
 import urllib.request
 import webbrowser
 from datetime import datetime, timezone
@@ -393,6 +394,14 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
             sock.close()
             if msg == "SHOW":
                 self.show_and_raise()
+            elif msg == "HIDE":
+                self.hide()
+            elif msg == "COLLAPSE":
+                if not self._collapsed:
+                    self._toggle_collapse()
+            elif msg == "EXPAND":
+                if self._collapsed:
+                    self._toggle_collapse()
 
     def _init_ui(self):
         self.setWindowTitle("AI Worklog 悬浮窗")
@@ -529,11 +538,24 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
 
         if self._quota_installed:
             menu.addSeparator()
-            act_qf_open = menu.addAction("唤起 / 启动 QuotaFloat")
-            act_qf_open.triggered.connect(self._launch_quotafloat)
+            act_all_show = menu.addAction("全部显示浮窗")
+            act_all_show.triggered.connect(lambda: self._control_suite("all", "restore"))
+
+            act_all_min = menu.addAction("全部最小化到托盘")
+            act_all_min.triggered.connect(self._minimize_all)
+
+            act_all_off = menu.addAction("全部关闭浮窗")
+            act_all_off.triggered.connect(self._close_all)
+
+            menu.addSeparator()
             if self._quota_running:
+                act_qf_min = menu.addAction("最小化 QuotaFloat")
+                act_qf_min.triggered.connect(lambda: self._control_suite("quotafloat", "minimize"))
                 act_qf_stop = menu.addAction("关闭 QuotaFloat")
                 act_qf_stop.triggered.connect(self._stop_quotafloat)
+            else:
+                act_qf_open = menu.addAction("开启 QuotaFloat")
+                act_qf_open.triggered.connect(self._launch_quotafloat)
 
         menu.addSeparator()
         act_hide = menu.addAction("最小化到托盘")
@@ -564,9 +586,17 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         self.tray_theme = menu.addAction("切换到白天浅色")
         self.tray_theme.triggered.connect(self._toggle_theme)
 
-        self.tray_qf_open = menu.addAction("唤起 QuotaFloat")
-        self.tray_qf_open.triggered.connect(self._launch_quotafloat)
+        self.tray_qf_open = menu.addAction("全部显示浮窗")
+        self.tray_qf_open.triggered.connect(lambda: self._control_suite("all", "restore"))
         self.tray_qf_open.setVisible(False)
+
+        self.tray_all_min = menu.addAction("全部最小化到托盘")
+        self.tray_all_min.triggered.connect(self._minimize_all)
+        self.tray_all_min.setVisible(False)
+
+        self.tray_all_off = menu.addAction("全部关闭浮窗")
+        self.tray_all_off.triggered.connect(self._close_all)
+        self.tray_all_off.setVisible(False)
 
         menu.addSeparator()
         self.tray_autostart = menu.addAction("开机自动启动")
@@ -677,6 +707,7 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
     def open_dashboard(self):
         webbrowser.open(self.base_url)
 
+    @QtCore.pyqtSlot(bool)
     def fetch_projects(self, refresh_all: bool = False):
         if self._worker and self._worker.isRunning():
             return
@@ -699,6 +730,8 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         self._quota_installed = bool(qf_status.get("installed", False))
         self._quota_running = bool(qf_status.get("running", False))
         self.tray_qf_open.setVisible(self._quota_installed)
+        self.tray_all_min.setVisible(self._quota_installed)
+        self.tray_all_off.setVisible(self._quota_installed)
         self._quota_text = self._format_quota_strip(qf_status)
         self.quota_btn.setText(self._quota_text)
 
@@ -746,19 +779,44 @@ class FloatingWorklogWindow(QtWidgets.QWidget):
         dot = "●" if qf.get("running") else "○"
         return f"{dot} 额度 · " + "  |  ".join(parts)
 
-    def _launch_quotafloat(self):
+    def _control_suite(self, target: str, action: str):
+        def _run():
+            try:
+                http_json(
+                    f"{self.base_url}/api/suite/control",
+                    method="POST",
+                    payload={"target": target, "action": action},
+                    timeout=8.0,
+                )
+            except Exception:
+                pass
+            QtCore.QMetaObject.invokeMethod(
+                self, "fetch_projects", QtCore.Qt.QueuedConnection, QtCore.Q_ARG(bool, False)
+            )
+
+        threading.Thread(target=_run, daemon=True).start()
+
+    def _minimize_all(self):
+        self.hide()
+        self._control_suite("quotafloat", "minimize")
+
+    def _close_all(self):
         try:
-            http_json(f"{self.base_url}/api/integrations/quotafloat/launch", method="POST", payload={})
-            self.fetch_projects(False)
+            http_json(
+                f"{self.base_url}/api/suite/control",
+                method="POST",
+                payload={"target": "quotafloat", "action": "off"},
+                timeout=4.0,
+            )
         except Exception:
             pass
+        self._quit_app()
+
+    def _launch_quotafloat(self):
+        self._control_suite("quotafloat", "restore")
 
     def _stop_quotafloat(self):
-        try:
-            http_json(f"{self.base_url}/api/integrations/quotafloat/stop", method="POST", payload={})
-            self.fetch_projects(False)
-        except Exception:
-            pass
+        self._control_suite("quotafloat", "off")
 
     def _on_project_pin_toggled(self, project_id: str, pinned: bool):
         try:

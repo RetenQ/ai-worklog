@@ -244,6 +244,14 @@ export function createApiRouter(deps: ApiDeps): Router {
     res.json({ ok: true });
   });
 
+  router.post('/projects/refresh-all', async (_req, res) => {
+    const projects = repo.listProjects();
+    for (const p of projects) {
+      await synthesizer.syncProject(p.id, { reason: 'manual' }).catch(() => {});
+    }
+    res.json({ projects: repo.listProjects() });
+  });
+
   router.post('/projects/:id/refresh', async (req, res) => {
     const { id } = req.params;
     const project = repo.getProject(id);

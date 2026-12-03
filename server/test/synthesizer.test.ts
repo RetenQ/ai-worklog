@@ -152,6 +152,17 @@ describe('WorklogSynthesizer and HTTP API', () => {
       assert.equal(ordered.projects[0].id, created2.project.id);
       assert.equal(ordered.projects[0].pinned, true);
 
+      // 3b. Simulate background poll detecting a newer file edit in a non-Git folder
+      await new Promise((r) => setTimeout(r, 40));
+      const laterTs = new Date(Date.now() + 10_000);
+      const laterFile = path.join(projectDir2, 'scene.ts');
+      await fs.writeFile(laterFile, 'export const scene = 1;\n', 'utf-8');
+      await fs.utimes(laterFile, laterTs, laterTs);
+
+      const pollRes = await synthesizer.syncProject(created2.project.id, { reason: 'poll' });
+      assert.equal(pollRes.updated, true);
+      assert.match(pollRes.latestEntry?.summary || '', /scene\.ts/);
+
       // 5. Delete projects
       await fetch(`${baseUrl}/api/projects/${created2.project.id}`, { method: 'DELETE' });
       const delRes = await fetch(`${baseUrl}/api/projects/${created.project.id}`, {

@@ -70,11 +70,24 @@ function rankActivities(activities: DiscoveredActivity[]): DiscoveredActivity[] 
 export class WorklogSynthesizer extends EventEmitter {
   private readonly repo: WorklogRepository;
   private readonly adapters: SessionAdapter[];
+  private readonly syncLocks = new Map<string, Promise<unknown>>();
 
   constructor(repo: WorklogRepository, adapters: SessionAdapter[]) {
     super();
     this.repo = repo;
     this.adapters = adapters;
+  }
+
+  private withProjectLock<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.syncLocks.get(projectId) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    this.syncLocks.set(projectId, next);
+    void next.finally(() => {
+      if (this.syncLocks.get(projectId) === next) {
+        this.syncLocks.delete(projectId);
+      }
+    });
+    return next;
   }
 
   async getAdaptersHealth(): Promise<AdapterHealth[]> {
@@ -94,6 +107,16 @@ export class WorklogSynthesizer extends EventEmitter {
    * Scan a project's Git state + AI/IDE sessions and record/update worklog entries.
    */
   async syncProject(
+    projectId: string,
+    options: {
+      reason: 'added' | 'watch' | 'manual' | 'poll';
+      touchedFiles?: string[];
+    }
+  ): Promise<{ project: ProjectRecord; updated: boolean; latestEntry: WorklogEntry | null }> {
+    return this.withProjectLock(projectId, () => this.syncProjectUnlocked(projectId, options));
+  }
+
+  private async syncProjectUnlocked(
     projectId: string,
     options: {
       reason: 'added' | 'watch' | 'manual' | 'poll';
@@ -379,84 +402,146 @@ export class WorklogSynthesizer extends EventEmitter {
   ): Promise<boolean> {
     const directMatches = activities.filter((a) => a.matchKind !== 'parent');
     const latestAct = directMatches[0];
-    if (!latestAct) return false;
+    let updated = false;
 
-    const existing = this.repo.findRecentSessionEntry(
-      project.id,
-      latestAct.tool,
-      latestAct.sessionId
-    );
-    if (existing) {
-      // Only update if the session gained new activity timestamp or richer summary
-      if (Date.parse(latestAct.timestamp) <= Date.parse(existing.endedAt) + 1000) {
-        return false;
-      }
-      if (existing.isManualEdited) return false;
-
-      const mergedFiles = mergeChangedFiles(existing.changedFiles, currentFiles);
-      let title = latestAct.title || existing.title;
-      let summary = latestAct.assistantSummary || latestAct.userPrompt || existing.summary;
-      const llmResult = await this.maybeRunLlm(
-        project,
+    if (latestAct) {
+      const existing = this.repo.findRecentSessionEntry(
+        project.id,
         latestAct.tool,
-        mergedFiles,
-        summary,
-        latestAct.userPrompt
+        latestAct.sessionId
       );
-      if (llmResult) {
-        title = llmResult.title;
-        summary = llmResult.summary;
+      if (existing) {
+        const tsAdvanced = Date.parse(latestAct.timestamp) > Date.parse(existing.endedAt) + 1000;
+        const promptChanged =
+          Boolean(latestAct.userPrompt) &&
+          latestAct.userPrompt !== existing.userPromptSnippet &&
+          Date.parse(latestAct.timestamp) >= Date.parse(existing.endedAt) - 60_000;
+
+        if ((tsAdvanced || promptChanged) && !existing.isManualEdited) {
+          const mergedFiles = mergeChangedFiles(existing.changedFiles, currentFiles);
+          let title = latestAct.title || existing.title;
+          let summary = latestAct.assistantSummary || latestAct.userPrompt || existing.summary;
+          const llmResult = await this.maybeRunLlm(
+            project,
+            latestAct.tool,
+            mergedFiles,
+            summary,
+            latestAct.userPrompt
+          );
+          if (llmResult) {
+            title = llmResult.title;
+            summary = llmResult.summary;
+          }
+
+          this.repo.upsertEntry({
+            id: existing.id,
+            projectId: project.id,
+            title,
+            summary,
+            sourceTool: latestAct.tool,
+            sourceSessionId: latestAct.sessionId,
+            modelName: latestAct.modelName ?? existing.modelName,
+            userPromptSnippet: latestAct.userPrompt ?? existing.userPromptSnippet,
+            changedFiles: mergedFiles,
+            gitCommitHash: git.lastCommit?.hash ?? existing.gitCommitHash,
+            diffStat: git.dirtyDiffStat ?? existing.diffStat,
+            startedAt: existing.startedAt,
+            endedAt:
+              Date.parse(latestAct.timestamp) > Date.parse(existing.endedAt)
+                ? latestAct.timestamp
+                : existing.endedAt,
+            rawRef: latestAct.rawRef ?? existing.rawRef,
+          });
+          updated = true;
+        }
+      } else {
+        let title = latestAct.title || `${latestAct.tool} 会话`;
+        let summary = latestAct.assistantSummary || latestAct.userPrompt || 'AI 会话更新';
+        const llmResult = await this.maybeRunLlm(
+          project,
+          latestAct.tool,
+          currentFiles,
+          summary,
+          latestAct.userPrompt
+        );
+        if (llmResult) {
+          title = llmResult.title;
+          summary = llmResult.summary;
+        }
+
+        this.repo.upsertEntry({
+          projectId: project.id,
+          title,
+          summary,
+          sourceTool: latestAct.tool,
+          sourceSessionId: latestAct.sessionId,
+          modelName: latestAct.modelName ?? null,
+          userPromptSnippet: latestAct.userPrompt ?? null,
+          changedFiles: currentFiles,
+          gitCommitHash: git.lastCommit?.hash ?? null,
+          diffStat: git.dirtyDiffStat,
+          startedAt: latestAct.timestamp,
+          endedAt: latestAct.timestamp,
+          rawRef: latestAct.rawRef ?? null,
+        });
+        updated = true;
       }
-
-      this.repo.upsertEntry({
-        id: existing.id,
-        projectId: project.id,
-        title,
-        summary,
-        sourceTool: latestAct.tool,
-        sourceSessionId: latestAct.sessionId,
-        modelName: latestAct.modelName ?? existing.modelName,
-        userPromptSnippet: latestAct.userPrompt ?? existing.userPromptSnippet,
-        changedFiles: mergedFiles,
-        gitCommitHash: git.lastCommit?.hash ?? existing.gitCommitHash,
-        diffStat: git.dirtyDiffStat ?? existing.diffStat,
-        startedAt: existing.startedAt,
-        endedAt: latestAct.timestamp,
-        rawRef: latestAct.rawRef ?? existing.rawRef,
-      });
-      return true;
     }
 
-    let title = latestAct.title || `${latestAct.tool} 会话`;
-    let summary = latestAct.assistantSummary || latestAct.userPrompt || 'AI 会话更新';
-    const llmResult = await this.maybeRunLlm(
-      project,
-      latestAct.tool,
-      currentFiles,
-      summary,
-      latestAct.userPrompt
-    );
-    if (llmResult) {
-      title = llmResult.title;
-      summary = llmResult.summary;
+    // Also catch new Git commits or non-Git file edits that occurred while watcher was inactive
+    const lastKnownMs = project.lastUpdatedAt ? Date.parse(project.lastUpdatedAt) : 0;
+    if (!updated && git.lastCommit) {
+      const commitMs = Date.parse(git.lastCommit.authorDate);
+      const existingCommit = this.repo.findRecentSessionEntry(
+        project.id,
+        'git',
+        git.lastCommit.hash
+      );
+      if (!existingCommit && commitMs > lastKnownMs + 30_000) {
+        const commitFiles = currentFiles.length > 0 ? currentFiles : git.lastCommit.files;
+        let title = git.lastCommit.subject;
+        let summary = `Git 提交 (${git.lastCommit.hash.slice(0, 7)}): ${git.lastCommit.subject}${
+          git.lastCommit.diffStat ? ` — ${git.lastCommit.diffStat}` : ''
+        }`;
+        const llmResult = await this.maybeRunLlm(project, 'git', commitFiles, summary);
+        if (llmResult) {
+          title = llmResult.title;
+          summary = llmResult.summary;
+        }
+        this.repo.upsertEntry({
+          projectId: project.id,
+          title,
+          summary,
+          sourceTool: 'git',
+          sourceSessionId: git.lastCommit.hash,
+          changedFiles: commitFiles,
+          gitCommitHash: git.lastCommit.hash,
+          diffStat: git.dirtyDiffStat ?? git.lastCommit.diffStat,
+          startedAt: git.lastCommit.authorDate,
+          endedAt: git.lastCommit.authorDate,
+        });
+        updated = true;
+      }
+    } else if (!updated && !git.isGitRepo) {
+      const fsSnap = await inspectRecentDirectoryFiles(project.path);
+      if (fsSnap.latestMtimeIso && Date.parse(fsSnap.latestMtimeIso) > lastKnownMs + 5000 && fsSnap.files.length > 0) {
+        const fallback = buildFileSummary(fsSnap.files, null);
+        const llmResult = await this.maybeRunLlm(project, 'git', fsSnap.files, fallback.summary);
+        this.repo.upsertEntry({
+          projectId: project.id,
+          title: llmResult?.title || fallback.title,
+          summary: llmResult?.summary || fallback.summary,
+          sourceTool: 'git',
+          sourceSessionId: null,
+          changedFiles: fsSnap.files,
+          startedAt: fsSnap.latestMtimeIso,
+          endedAt: fsSnap.latestMtimeIso,
+        });
+        updated = true;
+      }
     }
 
-    this.repo.upsertEntry({
-      projectId: project.id,
-      title,
-      summary,
-      sourceTool: latestAct.tool,
-      sourceSessionId: latestAct.sessionId,
-      modelName: latestAct.modelName ?? null,
-      userPromptSnippet: latestAct.userPrompt ?? null,
-      changedFiles: currentFiles,
-      gitCommitHash: git.lastCommit?.hash ?? null,
-      diffStat: git.dirtyDiffStat,
-      startedAt: latestAct.timestamp,
-      endedAt: latestAct.timestamp,
-      rawRef: latestAct.rawRef ?? null,
-    });
-    return true;
+    return updated;
   }
 
   /**

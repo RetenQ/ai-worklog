@@ -110,6 +110,7 @@ export class CodexAdapter implements SessionAdapter {
     let lastUserPrompt = '';
     let firstUserPrompt = '';
     let lastAssistantText = '';
+    let lastFinalAnswer = '';
 
     for (const line of lines) {
       let obj: Record<string, unknown>;
@@ -120,18 +121,18 @@ export class CodexAdapter implements SessionAdapter {
       }
 
       const ts = toIsoTimestamp(obj.timestamp as string | undefined);
-      if (ts) latestTimestamp = ts;
-
       const type = obj.type;
       const payload = (obj.payload && typeof obj.payload === 'object'
         ? obj.payload
         : {}) as Record<string, unknown>;
 
       if (type === 'session_meta') {
+        if (ts) latestTimestamp = ts;
         if (typeof payload.session_id === 'string') sessionId = payload.session_id;
         if (typeof payload.id === 'string') sessionId = payload.id;
         if (typeof payload.cwd === 'string') cwd = payload.cwd;
       } else if (type === 'turn_context') {
+        if (ts) latestTimestamp = ts;
         if (!cwd && typeof payload.cwd === 'string') cwd = payload.cwd;
         if (typeof payload.model === 'string') modelName = payload.model;
       } else if (type === 'event_msg') {
@@ -140,16 +141,21 @@ export class CodexAdapter implements SessionAdapter {
           const m = (payload.thread_settings as Record<string, unknown>).model;
           if (typeof m === 'string') modelName = m;
         } else if (pt === 'user_message' && typeof payload.message === 'string') {
+          if (ts) latestTimestamp = ts;
           const cleaned = cleanPromptText(payload.message, 400);
           if (cleaned) {
             if (!firstUserPrompt) firstUserPrompt = cleaned;
             lastUserPrompt = cleaned;
           }
         } else if (pt === 'agent_message' && typeof payload.message === 'string') {
+          if (ts) latestTimestamp = ts;
           const cleaned = cleanPromptText(payload.message, 600);
           if (cleaned) lastAssistantText = cleaned;
+        } else if (pt === 'task_complete') {
+          if (ts) latestTimestamp = ts;
         }
       } else if (type === 'response_item' && payload.type === 'message') {
+        if (ts) latestTimestamp = ts;
         const role = payload.role;
         const text = extractTextFromContent(payload.content);
         if (role === 'user') {
@@ -160,7 +166,12 @@ export class CodexAdapter implements SessionAdapter {
           }
         } else if (role === 'assistant') {
           const cleaned = cleanPromptText(text, 600);
-          if (cleaned) lastAssistantText = cleaned;
+          if (cleaned) {
+            lastAssistantText = cleaned;
+            if (payload.phase === 'final_answer') {
+              lastFinalAnswer = cleaned;
+            }
+          }
         }
       }
     }
@@ -168,10 +179,11 @@ export class CodexAdapter implements SessionAdapter {
     if (!cwd) return null;
     const matchKind = matchProjectPath(cwd, projectPath);
     if (!matchKind) return null;
-    if (!lastUserPrompt && !lastAssistantText) return null;
+    const bestAssistant = lastFinalAnswer || lastAssistantText;
+    if (!lastUserPrompt && !bestAssistant) return null;
 
     const timestamp = latestTimestamp ?? new Date(mtimeMs).toISOString();
-    const title = deriveTitle(lastUserPrompt || firstUserPrompt || lastAssistantText, 'Codex 任务');
+    const title = deriveTitle(lastUserPrompt || firstUserPrompt || bestAssistant, 'Codex 任务');
 
     return {
       tool: this.id,
@@ -181,7 +193,7 @@ export class CodexAdapter implements SessionAdapter {
       timestamp,
       title,
       userPrompt: lastUserPrompt || firstUserPrompt || undefined,
-      assistantSummary: lastAssistantText || lastUserPrompt || undefined,
+      assistantSummary: bestAssistant || lastUserPrompt || undefined,
       modelName,
       rawRef: filePath,
     };

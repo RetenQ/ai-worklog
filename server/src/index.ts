@@ -63,13 +63,16 @@ async function main() {
     }
   }
 
-  // Periodic background poll every 45s to catch AI/IDE chats that haven't edited files yet
-  const pollTimer = setInterval(() => {
+  const runPollCycle = () => {
     const active = repo.listProjects().filter((p) => p.watchEnabled && fs.existsSync(p.path));
     for (const p of active) {
       void synthesizer.syncProject(p.id, { reason: 'poll' }).catch(() => {});
     }
-  }, 45_000);
+  };
+
+  // Run an initial background poll 3s after startup to catch offline changes, then every 20s
+  const initialPollTimer = setTimeout(runPollCycle, 3_000);
+  const pollTimer = setInterval(runPollCycle, 20_000);
 
   const server = app.listen(PORT, '127.0.0.1', () => {
     console.log(`[ai-worklog] running at http://127.0.0.1:${PORT}`);
@@ -88,6 +91,7 @@ async function main() {
   }
 
   const shutdown = async () => {
+    clearTimeout(initialPollTimer);
     clearInterval(pollTimer);
     await watcher.closeAll();
     server.close(() => {

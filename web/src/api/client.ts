@@ -49,6 +49,8 @@ export const api = {
       `/api/projects/${id}/refresh`,
       { method: 'POST' }
     ),
+  refreshAllProjects: () =>
+    request<{ projects: ProjectRecord[] }>('/api/projects/refresh-all', { method: 'POST' }),
   analyzeProject: (id: string) =>
     request<{
       project: ProjectRecord;

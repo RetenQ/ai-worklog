@@ -75,6 +75,7 @@ export function App() {
   const [quotaFloat, setQuotaFloat] = useState<QuotaFloatStatus | null>(null);
   const [suiteStatus, setSuiteStatus] = useState<SuiteStatus | null>(null);
   const [quotaBusy, setQuotaBusy] = useState(false);
+  const [, setTimeTick] = useState(0);
   const [activeDrawerProject, setActiveDrawerProject] = useState<ProjectRecord | null>(null);
 
   useEffect(() => {
@@ -138,10 +139,36 @@ export function App() {
     }
   };
 
+  const silentSyncDashboard = async () => {
+    try {
+      const [projRes, suite, qf] = await Promise.all([
+        api.listProjects(),
+        api.getSuiteStatus().catch(() => null),
+        api.getQuotaFloatStatus().catch(() => null),
+      ]);
+      setProjects(sortProjects(projRes.projects));
+      if (suite) {
+        setSuiteStatus(suite);
+        setFloatingRunning(suite.worklogFloating.running);
+      }
+      if (qf) setQuotaFloat(qf);
+    } catch {
+      // ignore transient network errors during background poll
+    }
+  };
+
   useEffect(() => {
     void loadAll();
 
+    let openedOnce = false;
     const evtSource = new EventSource('/api/events');
+    evtSource.onopen = () => {
+      if (openedOnce) {
+        void silentSyncDashboard();
+      }
+      openedOnce = true;
+    };
+
     evtSource.addEventListener('project-updated', (event) => {
       try {
         const payload = JSON.parse((event as MessageEvent).data) as { project?: ProjectRecord };
@@ -171,7 +198,17 @@ export function App() {
       }
     });
 
+    const syncInterval = setInterval(() => {
+      void silentSyncDashboard();
+    }, 20_000);
+
+    const tickInterval = setInterval(() => {
+      setTimeTick((n) => n + 1);
+    }, 30_000);
+
     return () => {
+      clearInterval(syncInterval);
+      clearInterval(tickInterval);
       evtSource.close();
     };
   }, []);
@@ -210,8 +247,13 @@ export function App() {
   };
 
   const handleRefreshAll = async () => {
-    for (const p of projects) {
-      await handleRefreshProject(p.id);
+    const ids = projects.map((p) => p.id);
+    setRefreshingIds(new Set(ids));
+    try {
+      const res = await api.refreshAllProjects();
+      setProjects(sortProjects(res.projects));
+    } finally {
+      setRefreshingIds(new Set());
     }
   };
 
